@@ -4,6 +4,11 @@
 const KEY = 'gagyebu.v1';
 const HEADERS = ['날짜', '유형', '카테고리', '금액', '결제수단', '메모', '별점', '한줄평'];
 const TYPES = ['지출', '수입'];
+const PLACE_HEADERS = ['장소', '주소', '장소분류', '위도', '경도'];
+// Kakao JavaScript key for place search. It is public by design: Kakao only honours it on the
+// web domains registered for it in the Kakao Developers console. Empty = remote search off;
+// places already used are still searchable offline.
+let KAKAO_JS_KEY = '315a98a79918d9965c040f17b03ea007';
 
 // Seeded from config/master.json; editable afterwards in 설정.
 const DEFAULT_SETTINGS = {
@@ -105,7 +110,7 @@ function blankForm(keep = {}) {
   return {
     id: null, type: keep.type || '지출', date: keep.date || today(), amount: '', neg: false,
     category: null, method: S().lastMethod && S().methods.includes(S().lastMethod) ? S().lastMethod : S().methods[0],
-    memo: '', rating: null, comment: '', catTouched: false, extra: false,
+    memo: '', rating: null, comment: '', catTouched: false, extra: false, place: null,
   };
 }
 form = blankForm();
@@ -172,6 +177,8 @@ function renderEntry() {
       <input type="text" id="f-memo" list="memo-list" value="${esc(f.memo)}" placeholder="어디서 · 무엇을" autocomplete="off" enterkeyhint="done">
       <datalist id="memo-list">${memos.map(([m]) => `<option value="${esc(m)}">`).join('')}</datalist>
     </div>
+    <div class="field"><label>장소</label><div id="place-box" class="place-box"></div></div>
+    <div id="place-results"></div>
     ${showExtra ? `
     <div class="field"><label>별점</label><span id="stars">${starsHtml(f.rating)}</span>
       <span class="caption" id="rating-text">${f.rating ? f.rating + '점' : ''}</span><span class="spacer"></span>
@@ -201,6 +208,7 @@ function renderEntry() {
   memo.onkeydown = e => { if (e.key === 'Enter') memo.blur(); };
   const cm = $('#f-comment');
   if (cm) { cm.oninput = () => { f.comment = cm.value; }; cm.onkeydown = e => { if (e.key === 'Enter') cm.blur(); }; }
+  renderPlaceBox();
   patchEntry();
 }
 
@@ -223,6 +231,7 @@ function saveForm() {
   const tx = {
     id: f.id || newId(), date: f.date, type: f.type, category: f.category, amount,
     method: f.method || '', memo: f.memo.trim(), rating: f.rating || null, comment: f.comment.trim(),
+    place: f.place || null,
     ts: f.id ? (db.tx.find(t => t.id === f.id)?.ts || Date.now()) : Date.now(),
   };
   if (f.id) {
@@ -242,6 +251,7 @@ function saveForm() {
     label: '되돌리기', fn: () => { db.tx = db.tx.filter(t => t.id !== tx.id); persist(); render(); toast('취소했습니다'); },
   });
   form = blankForm({ type: f.type, date: f.date });
+  resetPlaceSearch();
   renderEntry();
 }
 
@@ -251,9 +261,158 @@ function startEdit(id) {
   form = {
     id: t.id, type: t.type, date: t.date, amount: String(Math.abs(t.amount)), neg: t.amount < 0,
     category: t.category, method: t.method, memo: t.memo || '', rating: t.rating || null,
-    comment: t.comment || '', catTouched: true, extra: false,
+    comment: t.comment || '', catTouched: true, extra: false, place: t.place || null,
   };
+  resetPlaceSearch();
   show('entry');
+}
+
+// ------------------------------------------------------------------ places
+const placeAddress = p => p.roadAddress || p.address || '';
+const placeKey = p => p.name + '|' + placeAddress(p);
+const squash = s => String(s || '').replace(/\s+/g, '').toLowerCase();
+
+// Places already used, most frequent first, with the category/method last used there.
+function placeHistory() {
+  const m = new Map();
+  for (const t of db.tx) {
+    if (!t.place || !t.place.name) continue;
+    const k = placeKey(t.place);
+    const e = m.get(k) || { place: t.place, count: 0, date: '' };
+    e.count++;
+    if (t.date >= e.date) Object.assign(e, { date: t.date, place: t.place, type: t.type, category: t.category, method: t.method });
+    m.set(k, e);
+  }
+  return [...m.values()].sort((a, b) => b.count - a.count || (a.date < b.date ? 1 : -1));
+}
+
+const placeKind = p => String(p.category || '').split('>').pop().trim();
+
+// The Kakao Maps SDK is loaded lazily, on the first search, so the app itself stays offline-capable.
+let kakaoReady = null;
+function loadKakao() {
+  if (window.kakao?.maps?.services) return Promise.resolve();
+  if (kakaoReady) return kakaoReady;
+  kakaoReady = new Promise((resolve, reject) => {
+    const el = document.createElement('script');
+    el.src = `https://dapi.kakao.com/v2/maps/sdk.js?appkey=${KAKAO_JS_KEY}&libraries=services&autoload=false`;
+    const timer = setTimeout(() => reject(new Error('timeout')), 10000);
+    el.onload = () => window.kakao.maps.load(() => { clearTimeout(timer); resolve(); });
+    el.onerror = () => { clearTimeout(timer); reject(new Error('sdk')); };
+    document.head.appendChild(el);
+  }).catch(e => { kakaoReady = null; throw e; });   // let a later search retry the load
+  return kakaoReady;
+}
+
+async function kakaoSearch(q) {
+  await loadKakao();
+  const S = window.kakao.maps.services;
+  return new Promise((resolve, reject) => {
+    new S.Places().keywordSearch(q, (data, status) => {
+      if (status === S.Status.ZERO_RESULT) return resolve([]);
+      if (status !== S.Status.OK) return reject(new Error(String(status)));
+      resolve(data.map(d => ({
+        name: d.place_name, category: d.category_name || '',
+        address: d.address_name || '', roadAddress: d.road_address_name || '',
+        lat: Number(d.y) || null, lng: Number(d.x) || null,
+      })));
+    }, { size: 10 });
+  });
+}
+
+const placeSearch = { q: '', results: [], status: '', seq: 0, timer: null };
+function resetPlaceSearch() {
+  clearTimeout(placeSearch.timer);
+  placeSearch.seq++;
+  Object.assign(placeSearch, { q: '', results: [], status: '' });
+}
+
+function renderPlaceBox() {
+  const box = $('#place-box');
+  if (!box) return;
+  const p = form.place;
+  if (p) {
+    box.innerHTML = `<div class="place-chip"><div class="place-main">
+        <div class="place-name">📍 ${esc(p.name)}</div><div class="sub">${esc(placeAddress(p))}</div></div>
+      <button class="btn small" data-act="open-map">지도</button>
+      <button class="icon-btn" data-act="clear-place" aria-label="장소 지우기">✕</button></div>`;
+    $('#place-results').innerHTML = '';
+    return;
+  }
+  box.innerHTML = `<input type="search" id="f-place" placeholder="가게 이름으로 검색 (선택)" autocomplete="off" enterkeyhint="search" value="${esc(placeSearch.q)}">`;
+  const inp = $('#f-place');
+  inp.oninput = () => searchPlaces(inp.value);
+  inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); searchPlaces(inp.value, true); } };
+  inp.onfocus = () => setTimeout(() => inp.scrollIntoView({ block: 'start', behavior: 'smooth' }), 250);
+  renderPlaceResults();
+}
+
+function renderPlaceResults() {
+  const el = $('#place-results');
+  if (!el) return;
+  const { results, status, q } = placeSearch;
+  if (!q.trim() || form.place) { el.innerHTML = ''; return; }
+  el.innerHTML = `<div class="place-results">${results.map((p, i) => `
+      <button class="place-item" data-act="pick-place" data-i="${i}">
+        <div class="place-name">${esc(p.name)}${p.recent ? '<span class="tag">최근</span>' : ''}</div>
+        <div class="sub">${esc([placeKind(p), placeAddress(p)].filter(Boolean).join(' · '))}</div></button>`).join('')}
+      ${status ? `<div class="place-status">${status}</div>` : ''}</div>`;
+}
+
+function searchPlaces(q, now = false) {
+  placeSearch.q = q;
+  const needle = squash(q);
+  const local = needle ? placeHistory().filter(e => squash(e.place.name).includes(needle)).slice(0, 5)
+    .map(e => ({ ...e.place, recent: true })) : [];
+  placeSearch.results = local;
+  clearTimeout(placeSearch.timer);
+  const seq = ++placeSearch.seq;
+  if (needle.length < 2) { placeSearch.status = ''; return renderPlaceResults(); }
+  if (!KAKAO_JS_KEY) { placeSearch.status = local.length ? '' : '최근에 쓴 장소 중에는 없어요'; return renderPlaceResults(); }
+  if (!navigator.onLine) { placeSearch.status = '인터넷에 연결되어 있지 않아 최근 장소만 보여요'; return renderPlaceResults(); }
+  placeSearch.status = '찾는 중…';
+  renderPlaceResults();
+  placeSearch.timer = setTimeout(async () => {
+    try {
+      const remote = await kakaoSearch(q.trim());
+      if (seq !== placeSearch.seq) return;   // a newer keystroke already took over
+      const seen = new Set(local.map(placeKey));
+      placeSearch.results = [...local, ...remote.filter(p => !seen.has(placeKey(p)))];
+      placeSearch.status = placeSearch.results.length ? '' : '검색 결과가 없어요. 동네 이름을 붙여 보세요 (예: 천하일면 성대)';
+    } catch (_) {
+      if (seq !== placeSearch.seq) return;
+      placeSearch.status = '장소 검색에 실패했어요 <button class="link-btn" data-act="retry-place">다시 시도</button>';
+    }
+    renderPlaceResults();
+  }, now ? 0 : 450);
+}
+
+function pickPlace(p) {
+  if (!p) return;
+  const { recent, ...place } = p;
+  const f = form;
+  f.place = place;
+  if (!f.memo.trim()) f.memo = place.name;
+  const hit = placeHistory().find(e => placeKey(e.place) === placeKey(place) && e.type === f.type);
+  if (hit && !f.catTouched) {
+    if (categoriesFor(f.type).includes(hit.category)) f.category = hit.category;
+    if (S().methods.includes(hit.method)) f.method = hit.method;
+  }
+  resetPlaceSearch();
+  renderEntry();
+}
+
+// Open the exact spot in the Naver Map app; Chrome falls back to the web map if it isn't installed.
+function mapUrl(p, android) {
+  const web = 'https://map.naver.com/p/search/' + encodeURIComponent(p.name);
+  if (!android || !p.lat || !p.lng) return web;
+  return `intent://place?lat=${p.lat}&lng=${p.lng}&name=${encodeURIComponent(p.name)}&appname=io.github.simson86.kakyebu` +
+    `#Intent;scheme=nmap;package=com.nhn.android.nmap;S.browser_fallback_url=${encodeURIComponent(web)};end`;
+}
+function openMap(p) {
+  const android = /Android/i.test(navigator.userAgent);
+  const url = mapUrl(p, android);
+  if (android) location.href = url; else window.open(url, '_blank', 'noopener');
 }
 
 // ------------------------------------------------------------------ list
@@ -279,7 +438,7 @@ function renderList() {
   const cats = [...new Set(rows.map(t => t.category))];
   const q = ui.q.trim().toLowerCase();
   const shown = rows.filter(t => (!ui.cat || t.category === ui.cat) &&
-    (!q || (t.memo + ' ' + t.comment + ' ' + t.method).toLowerCase().includes(q)))
+    (!q || (t.memo + ' ' + t.comment + ' ' + t.method + ' ' + (t.place ? t.place.name + ' ' + placeAddress(t.place) : '')).toLowerCase().includes(q)))
     .sort((a, b) => -sortTx(a, b));
 
   let body = '';
@@ -291,7 +450,8 @@ function renderList() {
       const dExp = sumOf(dayRows, '지출');
       body += `<div class="day"><span>${dateLabel(day)}</span><span>${dExp ? '−' + fmt(dExp) : ''}</span></div>`;
     }
-    const sub = [t.method, t.rating ? starText(t.rating) : '', t.comment].filter(Boolean).map(esc).join(' · ');
+    const rest = [t.place && t.place.name !== t.memo ? t.place.name : '', t.method, t.rating ? starText(t.rating) : '', t.comment];
+    const sub = (t.place ? '📍 ' : '') + rest.filter(Boolean).map(esc).join(' · ');
     body += `<button class="tx" data-act="edit" data-id="${t.id}">
       <span class="cat">${esc(t.category)}</span>
       <span class="body"><div class="memo">${esc(t.memo) || '<span class="caption">메모 없음</span>'}</div>${sub ? `<div class="sub">${sub}</div>` : ''}</span>
@@ -533,9 +693,12 @@ function addItem(kind) {
 // ------------------------------------------------------------------ excel export / import
 function buildWorkbook() {
   const rows = [...db.tx].sort(sortTx);
-  const tx = [HEADERS.map(h => ({ head: h })), ...rows.map(t => [
+  // Place columns go after 한줄평, so ledger.py (which reads the first 8 columns) is unaffected.
+  const tx = [[...HEADERS, ...PLACE_HEADERS].map(h => ({ head: h })), ...rows.map(t => [
     { date: t.date }, t.type, t.category, { num: t.amount, fmt: 'krw' }, t.method, t.memo,
     t.rating ? { num: t.rating, fmt: 'star' } : null, t.comment,
+    ...(t.place ? [t.place.name, placeAddress(t.place), t.place.category || '',
+      t.place.lat ?? null, t.place.lng ?? null] : []),
   ])];
   const months = [...new Set(rows.map(t => ymOf(t.date)))].sort();
   const summary = [['연월', '수입', '지출', '잔액', '건수'].map(h => ({ head: h })), ...months.map(m => {
@@ -544,7 +707,7 @@ function buildWorkbook() {
     return [m, { num: i, fmt: 'krw' }, { num: e, fmt: 'krw' }, { num: i - e, fmt: 'krw' }, r.length];
   })];
   return XLSX.write([
-    { name: '거래내역', widths: [12, 7, 12, 13, 15, 28, 7, 28], rows: tx },
+    { name: '거래내역', widths: [12, 7, 12, 13, 15, 28, 7, 28, 24, 36, 16, 11, 11], rows: tx },
     { name: '월별요약', widths: [10, 14, 14, 14, 7], rows: summary },
   ]);
 }
@@ -599,7 +762,10 @@ async function importExcel(file) {
   const C = {
     date: col('날짜', 0), type: col('유형', 1), cat: col('카테고리', 2), amt: col('금액', 3), method: col('결제수단', 4),
     memo: col('메모', 5), rating: col('별점', 6), comment: head.includes('한줄평') ? head.indexOf('한줄평') : col('기분', 7),
+    place: head.indexOf('장소'), addr: head.indexOf('주소'), pcat: head.indexOf('장소분류'),
+    lat: head.indexOf('위도'), lng: head.indexOf('경도'),
   };
+  const num = v => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v))) ? null : Number(v);
   const txt = v => v === null || v === undefined ? '' : String(v).trim();
   const seen = new Set(db.tx.map(dedupeKey));
   let added = 0, dup = 0, bad = 0;
@@ -614,6 +780,10 @@ async function importExcel(file) {
       id: newId(), date, type: TYPES.includes(txt(r[C.type])) ? txt(r[C.type]) : '지출',
       category: txt(r[C.cat]) || '기타', amount, method: txt(r[C.method]), memo: txt(r[C.memo]),
       rating: rating > 0 && rating <= 5 ? rating : null, comment: txt(r[C.comment]), ts: base + added,
+      place: C.place >= 0 && txt(r[C.place]) ? {
+        name: txt(r[C.place]), roadAddress: C.addr >= 0 ? txt(r[C.addr]) : '', address: '',
+        category: C.pcat >= 0 ? txt(r[C.pcat]) : '', lat: C.lat >= 0 ? num(r[C.lat]) : null, lng: C.lng >= 0 ? num(r[C.lng]) : null,
+      } : null,
     };
     const k = dedupeKey(t);
     if (seen.has(k)) { dup++; continue; }
@@ -649,7 +819,7 @@ const ACTIONS = {
   'clear-rating': () => { form.rating = null; patchEntry(); },
   extra: () => { form.extra = true; renderEntry(); },
   save: saveForm,
-  'cancel-edit': () => { form = blankForm(); show('list'); },
+  'cancel-edit': () => { form = blankForm(); resetPlaceSearch(); show('list'); },
   delete: () => {
     const t = db.tx.find(x => x.id === form.id);
     if (!t || !confirm(`${dateLabel(t.date)} ${t.category} ${won(t.amount)} 거래를 삭제할까요?`)) return;
@@ -660,6 +830,10 @@ const ACTIONS = {
     toast('삭제했습니다', { label: '되돌리기', fn: () => { db.tx.push(t); persist(); render(); } });
   },
   edit: el => startEdit(el.dataset.id),
+  'pick-place': el => pickPlace(placeSearch.results[Number(el.dataset.i)]),
+  'clear-place': () => { form.place = null; renderPlaceBox(); setTimeout(() => $('#f-place')?.focus(), 0); },
+  'open-map': () => form.place && openMap(form.place),
+  'retry-place': () => searchPlaces(placeSearch.q, true),
   month: el => { ui.month = addMonths(ui.month, Number(el.dataset.v)); ui.cat = ''; render(); },
   year: el => { ui.year += Number(el.dataset.v); render(); },
   export: exportExcel,
