@@ -125,7 +125,7 @@ function show(tab) {
   window.scrollTo(0, 0);
 }
 function render() {
-  ({ entry: renderEntry, list: renderList, stats: renderStats, year: renderYear, settings: renderSettings })[ui.tab]();
+  ({ entry: renderEntry, list: renderList, calendar: renderCalendar, stats: renderStats, year: renderYear, settings: renderSettings })[ui.tab]();
 }
 
 // ------------------------------------------------------------------ entry
@@ -508,6 +508,76 @@ function backupNotice() {
     <span class="spacer"></span><button class="btn" style="padding:6px 10px;white-space:nowrap" data-act="export">백업</button></div>`;
 }
 
+// One transaction as a tappable row (used by 내역 and 달력).
+function txRow(t) {
+  const rest = [t.place && t.place.name !== t.memo ? t.place.name : '', t.method, t.rating ? starText(t.rating) : '', t.comment];
+  const sub = (t.place ? '📍 ' : '') + rest.filter(Boolean).map(esc).join(' · ');
+  return `<button class="tx" data-act="edit" data-id="${t.id}">
+      <span class="cat">${esc(t.category)}</span>
+      <span class="body"><div class="memo">${esc(t.memo) || '<span class="caption">메모 없음</span>'}</div>${sub ? `<div class="sub">${sub}</div>` : ''}</span>
+      <span class="amt num ${t.type === '수입' ? 'inc' : ''}">${t.type === '수입' ? '+' : ''}${fmt(t.amount)}</span></button>`;
+}
+
+// ------------------------------------------------------------------ calendar (달력)
+// Month grid: each day shows its 지출 total, shaded by size; a blue dot marks days with 수입.
+// Tapping a day lists its transactions below, with a shortcut to enter one on that date.
+function calAmount(v) {
+  return Math.abs(v) >= 1e6 ? shortWon(v) : fmt(v);
+}
+
+function renderCalendar() {
+  const ym = ui.month;
+  const rows = inMonth(ym);
+  const [y, m] = ym.split('-').map(Number);
+  const days = new Date(y, m, 0).getDate();
+  const lead = new Date(y, m - 1, 1).getDay();
+  const t0 = today();
+  const sel = ui.calDay && ui.calDay.startsWith(ym) ? ui.calDay : (t0.startsWith(ym) ? t0 : null);
+
+  const exp = {}, inc = {};
+  for (const t of rows) {
+    const k = t.date;
+    if (t.type === '지출') exp[k] = (exp[k] || 0) + t.amount;
+    else inc[k] = (inc[k] || 0) + t.amount;
+  }
+  const max = Math.max(0, ...Object.values(exp));
+  const totalExp = sumOf(rows, '지출'), totalInc = sumOf(rows, '수입');
+
+  let cells = '<span class="cal-blank"></span>'.repeat(lead);
+  for (let d = 1; d <= days; d++) {
+    const iso = `${ym}-${pad(d)}`;
+    const v = exp[iso] || 0;
+    // sqrt keeps one huge day from washing every other day out to white
+    const heat = v > 0 && max > 0 ? 0.07 + 0.38 * Math.sqrt(v / max) : 0;
+    cells += `<button class="cal-cell${iso === sel ? ' sel' : ''}${iso === t0 ? ' today' : ''}" data-act="cal-day" data-v="${iso}"
+        style="${heat ? `background:rgba(235,104,52,${heat.toFixed(3)})` : ''}">
+      <span class="cal-d">${d}</span>${inc[iso] ? '<i class="cal-inc"></i>' : ''}
+      <span class="cal-v">${v ? calAmount(v) : ''}</span></button>`;
+  }
+
+  let detail = '';
+  if (sel) {
+    const dayRows = rows.filter(t => t.date === sel).sort((a, b) => -sortTx(a, b));
+    const dExp = exp[sel] || 0, dInc = inc[sel] || 0;
+    detail = `<div class="day"><span>${dateLabel(sel)}</span>
+        <span>${dExp ? '지출 ' + fmt(dExp) : ''}${dExp && dInc ? ' · ' : ''}${dInc ? '<span class="inc">수입 +' + fmt(dInc) + '</span>' : ''}</span></div>
+      ${dayRows.map(txRow).join('') || '<div class="empty-state" style="padding:22px 0">이 날은 거래가 없어요</div>'}
+      <button class="btn" style="width:100%;margin-top:12px" data-act="add-on-day" data-v="${sel}">＋ 이 날짜로 입력</button>`;
+  }
+
+  $('#view-calendar').innerHTML = `
+    ${monthPicker('month', ymLabel(ym))}
+    <div class="summary" style="grid-template-columns:repeat(2,1fr)">
+      <div><div class="caption">지출</div><div class="v">${won(totalExp)}</div></div>
+      <div><div class="caption">수입</div><div class="v inc">${won(totalInc)}</div></div>
+    </div>
+    <div class="cal">
+      ${WD.map(w => `<span class="cal-wd">${w}</span>`).join('')}
+      ${cells}
+    </div>
+    ${detail}`;
+}
+
 function renderList() {
   const rows = inMonth(ui.month);
   const exp = sumOf(rows, '지출'), inc = sumOf(rows, '수입');
@@ -528,12 +598,7 @@ function renderList() {
       const dExp = sumOf(dayRows, '지출');
       body += `<div class="day"><span>${dateLabel(day)}</span><span>${dExp ? '−' + fmt(dExp) : ''}</span></div>`;
     }
-    const rest = [t.place && t.place.name !== t.memo ? t.place.name : '', t.method, t.rating ? starText(t.rating) : '', t.comment];
-    const sub = (t.place ? '📍 ' : '') + rest.filter(Boolean).map(esc).join(' · ');
-    body += `<button class="tx" data-act="edit" data-id="${t.id}">
-      <span class="cat">${esc(t.category)}</span>
-      <span class="body"><div class="memo">${esc(t.memo) || '<span class="caption">메모 없음</span>'}</div>${sub ? `<div class="sub">${sub}</div>` : ''}</span>
-      <span class="amt num ${t.type === '수입' ? 'inc' : ''}">${t.type === '수입' ? '+' : ''}${fmt(t.amount)}</span></button>`;
+    body += txRow(t);
   }
   $('#view-list').innerHTML = `
     ${monthPicker('month', ymLabel(ui.month))}
@@ -917,6 +982,8 @@ const ACTIONS = {
   'open-map': () => form.place && openMap(form.place),
   'retry-place': () => searchPlaces(placeSearch.q, true),
   month: el => { ui.month = addMonths(ui.month, Number(el.dataset.v)); ui.cat = ''; render(); },
+  'cal-day': el => { ui.calDay = el.dataset.v; renderCalendar(); },
+  'add-on-day': el => { form = blankForm({ date: el.dataset.v }); resetPlaceSearch(); show('entry'); },
   year: el => { ui.year += Number(el.dataset.v); render(); },
   export: exportExcel,
   import: () => $('#file-import').click(),
