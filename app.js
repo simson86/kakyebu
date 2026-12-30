@@ -706,6 +706,9 @@ async function renderSettings() {
   const last = db.meta.lastBackup ? new Date(db.meta.lastBackup).toLocaleString('ko-KR') : '없음';
   let persisted = '';
   try { persisted = (await navigator.storage?.persisted?.()) ? '보호됨' : '브라우저가 정리할 수 있음'; } catch (_) { /* unsupported */ }
+  // The service worker's cache name doubles as the app version (see sw.js).
+  let version = '';
+  try { version = ((await caches.keys()).find(k => k.startsWith('gagyebu-')) || '').replace('gagyebu-', ''); } catch (_) { /* no cache yet */ }
   $('#view-settings').innerHTML = `
     <h2 style="margin-top:6px">백업</h2>
     <div class="caption" style="margin-bottom:10px">거래 ${db.tx.length}건 · 마지막 백업 ${esc(last)}${persisted ? ' · 저장소 ' + persisted : ''}</div>
@@ -722,7 +725,7 @@ async function renderSettings() {
     ${listEditor('method', S().methods, m => `<input type="number" inputmode="numeric" min="0" step="10000" placeholder="목표 없음" data-target="${esc(m)}" value="${S().targets[m] || ''}">`)}
     <h2>초기화</h2>
     <button class="btn danger" data-act="wipe" style="width:100%">모든 거래 삭제</button>
-    <div class="caption" style="text-align:center;margin-top:24px">가계부 v1</div>`;
+    <div class="caption" style="text-align:center;margin-top:24px">가계부 ${esc(version || '(버전 확인 중)')}</div>`;
   document.querySelectorAll('[data-target]').forEach(inp => inp.onchange = () => {
     const v = Math.max(0, Math.round(Number(inp.value) || 0));
     if (v) S().targets[inp.dataset.target] = v; else delete S().targets[inp.dataset.target];
@@ -947,5 +950,24 @@ document.addEventListener('visibilitychange', () => {
 
 // ------------------------------------------------------------------ boot
 navigator.storage?.persist?.().catch(() => {});
-if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+// Updates: Chrome's own navigation-triggered update check proved unreliable (a deploy didn't
+// land after several reopens), so ask for one on every launch and every return to the app.
+// When a new worker takes over, reload once so the new version shows — unless an entry is being
+// typed, in which case the next launch picks it up (network-first, see sw.js).
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(reg => {
+    reg.update().catch(() => {});
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') reg.update().catch(() => {});
+    });
+  }).catch(() => {});
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || reloading) return;               // first install: page is already current
+    if (form.id || form.amount || form.memo.trim() || sheet.open) return;   // don't lose an entry in progress
+    reloading = true;
+    location.reload();
+  });
+}
 show('entry');
