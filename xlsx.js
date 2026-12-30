@@ -23,7 +23,7 @@ const XLSX = (() => {
     return (c ^ 0xFFFFFFFF) >>> 0;
   }
 
-  function zip(files) {
+  function zip(files, type = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') {
     const now = new Date();
     const dosTime = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1);
     const dosDate = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
@@ -70,8 +70,7 @@ const XLSX = (() => {
     end.setUint16(10, files.length, true);
     end.setUint32(12, cdSize, true);
     end.setUint32(16, offset, true);
-    return new Blob([...chunks, ...central, new Uint8Array(end.buffer)],
-      { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    return new Blob([...chunks, ...central, new Uint8Array(end.buffer)], { type });
   }
 
   async function unzip(buffer) {
@@ -81,7 +80,7 @@ const XLSX = (() => {
     for (let i = u8.length - 22; i >= Math.max(0, u8.length - 65557); i--) {
       if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
     }
-    if (eocd < 0) throw new Error('엑셀(.xlsx) 파일이 아닙니다.');
+    if (eocd < 0) throw new Error('엑셀(.xlsx)이나 zip 파일이 아닙니다.');
     const count = dv.getUint16(eocd + 10, true);
     let p = dv.getUint32(eocd + 16, true);
     const out = {};
@@ -99,16 +98,19 @@ const XLSX = (() => {
       const raw = u8.subarray(start, start + csize);
       out[name] = { method, raw };
     }
+    async function bytes(n) {
+      const e = out[n];
+      if (!e) return null;
+      if (e.method === 0) return e.raw;
+      if (e.method !== 8) throw new Error('지원하지 않는 압축 형식입니다.');
+      const stream = new Blob([e.raw]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+      return new Uint8Array(await new Response(stream).arrayBuffer());
+    }
     return {
       has: n => n in out,
-      async text(n) {
-        const e = out[n];
-        if (!e) return null;
-        if (e.method === 0) return dec.decode(e.raw);
-        if (e.method !== 8) throw new Error('지원하지 않는 압축 형식입니다.');
-        const stream = new Blob([e.raw]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
-        return dec.decode(await new Response(stream).arrayBuffer());
-      },
+      names: () => Object.keys(out),
+      bytes,
+      async text(n) { const b = await bytes(n); return b === null ? null : dec.decode(b); },
     };
   }
 
@@ -233,5 +235,5 @@ const XLSX = (() => {
     return { name: sheet.getAttribute('name'), rows: Array.from(rows, r => r || []) };
   }
 
-  return { write, readSheet, serialToDate };
+  return { write, readSheet, serialToDate, zip, unzip };
 })();

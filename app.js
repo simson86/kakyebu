@@ -132,13 +132,14 @@ function blankForm(keep = {}) {
   return {
     id: null, type: keep.type || '지출', date: keep.date || today(), amount: '', neg: false,
     category: null, method: S().lastMethod && S().methods.includes(S().lastMethod) ? S().lastMethod : S().methods[0],
-    memo: '', rating: null, comment: '', catTouched: false, extra: false, place: null,
+    memo: '', rating: null, comment: '', catTouched: false, extra: false, place: null, photos: [],
   };
 }
 form = blankForm();
 
 function show(tab) {
   if (sheet.open) closeSheet();
+  if (viewer.open) closeViewer();
   ui.tab = tab;
   document.querySelectorAll('nav.tabs button').forEach(b =>
     b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
@@ -176,7 +177,7 @@ function starsHtml(r) {
 function renderEntry() {
   const f = form;
   const memos = [...memoHistory(f.type).entries()].sort((a, b) => b[1].count - a[1].count).slice(0, 40);
-  const showExtra = f.extra || f.rating || f.comment;
+  const showExtra = f.extra || f.rating || f.comment || f.photos.length;
 
   $('#view-entry').innerHTML = `
     ${f.id ? `<div class="edit-banner">거래 수정 중<span class="spacer"></span><button class="btn" style="padding:4px 10px" data-act="cancel-edit">취소</button></div>` : ''}
@@ -199,8 +200,9 @@ function renderEntry() {
       <span class="caption" id="rating-text">${f.rating ? f.rating + '점' : ''}</span><span class="spacer"></span>
       <button class="icon-btn" data-act="clear-rating" style="font-size:14px">지우기</button></div>
     <div class="field"><label for="f-comment">한줄평</label>
-      <input type="text" id="f-comment" value="${esc(f.comment)}" placeholder="가성비 좋았음, 또 갈 듯…" enterkeyhint="done"></div>`
-    : `<div class="field"><button class="icon-btn" style="font-size:13px;padding:2px 0" data-act="extra">＋ 별점 · 한줄평</button></div>`}
+      <input type="text" id="f-comment" value="${esc(f.comment)}" placeholder="가성비 좋았음, 또 갈 듯…" enterkeyhint="done"></div>
+    <div class="field"><label>사진</label><div id="photo-box" class="photo-box"></div></div>`
+    : `<div class="field"><button class="icon-btn" style="font-size:13px;padding:2px 0" data-act="extra">＋ 별점 · 한줄평 · 사진</button></div>`}
     <div class="keypad">
       ${['1', '2', '3', '4', '5', '6', '7', '8', '9', '00', '0', '⌫'].map(k => `<button data-act="key" data-v="${k}">${k}</button>`).join('')}
     </div>
@@ -224,6 +226,7 @@ function renderEntry() {
   const cm = $('#f-comment');
   if (cm) { cm.oninput = () => { f.comment = cm.value; }; cm.onkeydown = e => { if (e.key === 'Enter') cm.blur(); }; }
   renderPlaceBox();
+  renderPhotoBox();
   patchEntry();
 }
 
@@ -332,6 +335,7 @@ function saveForm() {
     id: f.id || newId(), date: f.date, type: f.type, category: f.category, amount,
     method: f.method || '', memo: f.memo.trim(), rating: f.rating || null, comment: f.comment.trim(),
     place: f.place || null,
+    ...(f.photos.length ? { photos: [...f.photos] } : {}),
     ts: f.id ? (db.tx.find(t => t.id === f.id)?.ts || Date.now()) : Date.now(),
   };
   if (f.id) {
@@ -361,7 +365,7 @@ function startEdit(id) {
   form = {
     id: t.id, type: t.type, date: t.date, amount: String(Math.abs(t.amount)), neg: t.amount < 0,
     category: t.category, method: t.method, memo: t.memo || '', rating: t.rating || null,
-    comment: t.comment || '', catTouched: true, extra: false, place: t.place || null,
+    comment: t.comment || '', catTouched: true, extra: false, place: t.place || null, photos: [...(t.photos || [])],
   };
   resetPlaceSearch();
   show('entry');
@@ -530,14 +534,325 @@ function backupNotice() {
     <span class="spacer"></span><button class="btn" style="padding:6px 10px;white-space:nowrap" data-act="export">백업</button></div>`;
 }
 
-// One transaction as a tappable row (used by 내역 and 달력).
+// ------------------------------------------------------------------ photos
+// Up to MAX_PHOTOS per transaction. Images are shrunk and kept in IndexedDB — localStorage holds
+// only ~5 MB — and a transaction stores just their ids in tx.photos. Photos no transaction refers
+// to (deleted rows, abandoned entries, removed thumbnails) are dropped on the next launch by
+// gcPhotos(), which is also what makes 삭제 → 되돌리기 and 수정 → 취소 safe. gcPhotos() takes its
+// "in use" snapshot synchronously and never touches photos stored during this session, so a row
+// deleted (undo pending) or a photo stored but not yet attached can't be swept from under the user.
+const MAX_PHOTOS = 3;
+const PHOTO_MAX_SIDE = 1600;      // keeps receipt text readable at ~0.2–0.4 MB a photo
+const PHOTO_QUALITY = 0.82;
+let photoDbP = null;
+function photoDb() {
+  return photoDbP ||= new Promise((res, rej) => {
+    const r = indexedDB.open('gagyebu-photos', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('photos');
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => { photoDbP = null; rej(r.error); };
+  });
+}
+async function photoStore(mode, fn) {
+  const idb = await photoDb();
+  return new Promise((res, rej) => {
+    const tx = idb.transaction('photos', mode);
+    const req = fn(tx.objectStore('photos'));
+    tx.oncomplete = () => res(req && req.result);
+    tx.onerror = tx.onabort = () => rej(tx.error);
+  });
+}
+const sessionPhotos = new Set();
+const putPhoto = (id, blob) => { sessionPhotos.add(id); return photoStore('readwrite', st => st.put(blob, id)); };
+const getPhoto = id => photoStore('readonly', st => st.get(id));
+const photoKeys = () => photoStore('readonly', st => st.getAllKeys());
+const delPhotos = ids => photoStore('readwrite', st => { ids.forEach(id => st.delete(id)); });
+
+const photoUrls = new Map();
+async function photoUrl(id) {
+  if (!photoUrls.has(id)) {
+    const b = await getPhoto(id).catch(() => null);
+    photoUrls.set(id, b ? URL.createObjectURL(b) : '');
+  }
+  return photoUrls.get(id);
+}
+// Fill <img data-photo="id"> placeholders after a render.
+function hydratePhotos(root) {
+  root.querySelectorAll('img[data-photo]:not([src])').forEach(async img => {
+    const u = await photoUrl(img.dataset.photo);
+    if (u) img.src = u; else img.classList.add('missing');
+  });
+}
+
+async function shrinkPhoto(file) {
+  let src;
+  try { src = await createImageBitmap(file, { imageOrientation: 'from-image' }); }
+  catch (_) {
+    src = await new Promise((res, rej) => {
+      const i = new Image();
+      i.onload = () => res(i);
+      i.onerror = () => rej(new Error('decode'));
+      i.src = URL.createObjectURL(file);
+    });
+  }
+  const w = src.naturalWidth || src.width, h = src.naturalHeight || src.height;
+  const k = Math.min(1, PHOTO_MAX_SIDE / Math.max(w, h));
+  const c = document.createElement('canvas');
+  c.width = Math.round(w * k);
+  c.height = Math.round(h * k);
+  c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
+  src.close?.();
+  return new Promise((res, rej) => c.toBlob(b => b ? res(b) : rej(new Error('encode')), 'image/jpeg', PHOTO_QUALITY));
+}
+
+async function addPhotos(files) {
+  const f = form;
+  const room = MAX_PHOTOS - f.photos.length;
+  if (files.length > room) toast(`사진은 거래당 ${MAX_PHOTOS}장까지예요`);
+  for (const file of [...files].slice(0, room)) {
+    try {
+      const blob = await shrinkPhoto(file);
+      const id = 'p' + newId();
+      await putPhoto(id, blob);
+      if (form !== f) return;           // the entry was left meanwhile; gcPhotos() drops the orphan
+      f.photos.push(id);
+      renderPhotoBox();
+    } catch (e) {
+      toast(e && e.name === 'QuotaExceededError' ? '저장 공간이 부족해 사진을 넣지 못했어요' : '이 사진은 열 수 없어요');
+    }
+  }
+}
+
+function renderPhotoBox() {
+  const box = $('#photo-box');
+  if (!box) return;
+  box.innerHTML = form.photos.map((id, i) => `<span class="thumb">
+      <img data-photo="${id}" alt="사진 ${i + 1}" data-act="photo-view" data-i="${i}">
+      <button class="thumb-x" data-act="photo-rm" data-i="${i}" aria-label="사진 ${i + 1} 빼기">✕</button></span>`).join('') +
+    (form.photos.length < MAX_PHOTOS
+      ? `<button class="thumb add" data-act="photo-add" aria-label="사진 추가">📷<small>${form.photos.length}/${MAX_PHOTOS}</small></button>` : '');
+  hydratePhotos(box);
+}
+
+async function gcPhotos() {
+  const used = new Set([...db.tx.flatMap(t => t.photos || []), ...form.photos]);   // snapshot before any await
+  try {
+    const orphans = (await photoKeys()).filter(k => !used.has(k) && !sessionPhotos.has(k));
+    if (orphans.length) await delPhotos(orphans);
+  } catch (_) { /* IndexedDB unavailable: nothing to clean */ }
+}
+
+// ---- full-screen viewer: swipe between photos, pinch or double-tap to zoom, back button closes
+const viewer = { open: false, n: 0, idx: 0, s: 1, x: 0, y: 0 };
+function openViewer(ids, idx = 0) {
+  if (!ids || !ids.length) return;
+  const track = $('#viewer-track');
+  track.innerHTML = ids.map((id, i) => `<div class="viewer-slide"><img data-photo="${id}" alt="사진 ${i + 1}" draggable="false"></div>`).join('');
+  hydratePhotos(track);
+  Object.assign(viewer, { open: true, n: ids.length });
+  $('#viewer').hidden = false;
+  document.body.style.overflow = 'hidden';
+  history.pushState({ viewer: true }, '');
+  resetZoom();
+  track.scrollLeft = idx * track.clientWidth;
+  setViewerIdx(idx);
+}
+function setViewerIdx(i) {
+  viewer.idx = i;
+  $('#viewer-count').textContent = viewer.n > 1 ? `${i + 1} / ${viewer.n}` : '';
+}
+function hideViewer() {
+  if (!viewer.open) return;
+  viewer.open = false;
+  $('#viewer').hidden = true;
+  $('#viewer-track').innerHTML = '';
+  document.body.style.overflow = '';
+}
+function closeViewer() {
+  if (!viewer.open) return;
+  if (history.state && history.state.viewer) history.back(); else hideViewer();
+}
+window.addEventListener('popstate', hideViewer);
+
+const curImg = () => $('#viewer-track').children[viewer.idx]?.firstElementChild;
+function applyZoom() {
+  const img = curImg();
+  if (img) img.style.transform = viewer.s > 1 ? `translate(${viewer.x}px, ${viewer.y}px) scale(${viewer.s})` : '';
+  $('#viewer-track').classList.toggle('zoomed', viewer.s > 1);
+}
+function resetZoom() {
+  document.querySelectorAll('#viewer-track img').forEach(i => { i.style.transform = ''; });
+  Object.assign(viewer, { s: 1, x: 0, y: 0 });
+  $('#viewer-track').classList.remove('zoomed');
+}
+// keep the zoomed photo covering the screen instead of sliding off it
+function clampPan() {
+  const img = curImg();
+  if (!img) return;
+  const box = img.parentElement;
+  const mx = Math.max(0, (img.offsetWidth * viewer.s - box.clientWidth) / 2);
+  const my = Math.max(0, (img.offsetHeight * viewer.s - box.clientHeight) / 2);
+  viewer.x = Math.min(mx, Math.max(-mx, viewer.x));
+  viewer.y = Math.min(my, Math.max(-my, viewer.y));
+}
+(function viewerGestures() {
+  const track = $('#viewer-track');
+  let g = null, lastTap = 0, moved = false;
+  // touch points relative to the screen centre, which is the photo's transform origin
+  const rel = t => { const r = track.getBoundingClientRect(); return { x: t.clientX - (r.left + r.width / 2), y: t.clientY - (r.top + r.height / 2) }; };
+  const mid = ts => { const a = rel(ts[0]), b = rel(ts[1]); return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y) || 1 }; };
+  track.addEventListener('scroll', () => {
+    if (viewer.s > 1 || !track.clientWidth) return;
+    const i = Math.round(track.scrollLeft / track.clientWidth);
+    if (i !== viewer.idx) { resetZoom(); setViewerIdx(i); }
+  });
+  track.addEventListener('touchstart', e => {
+    moved = false;
+    if (e.touches.length === 2) {
+      g = { kind: 'pinch', m: mid(e.touches), s: viewer.s, x: viewer.x, y: viewer.y };
+      e.preventDefault();
+    } else if (e.touches.length === 1 && viewer.s > 1) {
+      g = { kind: 'pan', p: rel(e.touches[0]), x: viewer.x, y: viewer.y };
+    }
+  }, { passive: false });
+  track.addEventListener('touchmove', e => {
+    moved = true;
+    if (!g) return;
+    e.preventDefault();
+    if (g.kind === 'pinch' && e.touches.length === 2) {
+      const m = mid(e.touches);
+      const s = Math.min(4, Math.max(1, g.s * m.d / g.m.d));
+      // keep the photo point that started under the fingers under them
+      viewer.x = m.x - (g.m.x - g.x) * s / g.s;
+      viewer.y = m.y - (g.m.y - g.y) * s / g.s;
+      viewer.s = s;
+    } else if (g.kind === 'pan' && e.touches.length === 1) {
+      const p = rel(e.touches[0]);
+      viewer.x = g.x + p.x - g.p.x;
+      viewer.y = g.y + p.y - g.p.y;
+      clampPan();
+    }
+    applyZoom();
+  }, { passive: false });
+  track.addEventListener('touchend', e => {
+    if (e.touches.length) {             // one finger lifted from a pinch: carry on panning
+      g = viewer.s > 1 && e.touches.length === 1 ? { kind: 'pan', p: rel(e.touches[0]), x: viewer.x, y: viewer.y } : null;
+      return;
+    }
+    if (g) { if (viewer.s < 1.05) resetZoom(); else { clampPan(); applyZoom(); } }
+    g = null;
+    if (moved || e.changedTouches.length !== 1) return;
+    const now = Date.now();
+    if (now - lastTap > 300) { lastTap = now; return; }
+    lastTap = 0;                        // double tap: zoom in on that spot, or back out
+    if (viewer.s > 1) resetZoom();
+    else {
+      const p = rel(e.changedTouches[0]);
+      Object.assign(viewer, { s: 2.5, x: -p.x * 1.5, y: -p.y * 1.5 });
+      clampPan();
+      applyZoom();
+    }
+    e.preventDefault();
+  });
+})();
+
+// ---- photo backup: one zip of JPEGs plus manifest.json. Photos are matched back to their
+// transaction by dedupeKey, so restore works on a new phone after the Excel backup is imported.
+async function saveFile(blob, name) {
+  const file = new File([blob], name, { type: blob.type });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file], title: name });
+      return 'shared';
+    } catch (e) {
+      if (e.name === 'AbortError') return null;   // user closed the share sheet
+    }
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  return 'downloaded';
+}
+const stamp = () => { const d = new Date(); return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}`; };
+const photoCount = () => db.tx.reduce((n, t) => n + (t.photos || []).length, 0);
+
+async function exportPhotos() {
+  const rows = db.tx.filter(t => t.photos && t.photos.length).sort(sortTx);
+  if (!rows.length) return toast('백업할 사진이 없습니다');
+  toast('사진을 묶는 중…');
+  const files = [], list = [], names = new Set();
+  for (const t of rows) {
+    for (const [i, id] of t.photos.entries()) {
+      const b = await getPhoto(id).catch(() => null);
+      if (!b) continue;
+      const label = (t.memo || t.category).replace(/[\\/:*?"<>|\s]+/g, '').slice(0, 20);
+      const base = `${t.date}_${Math.abs(Math.round(t.amount))}원_${label}_${i + 1}`;
+      let name = base + '.jpg';
+      for (let k = 2; names.has(name); k++) name = `${base}-${k}.jpg`;
+      names.add(name);
+      files.push({ name, data: new Uint8Array(await b.arrayBuffer()) });
+      list.push({ file: name, id, key: dedupeKey(t), order: i });
+    }
+  }
+  if (!list.length) return toast('백업할 사진이 없습니다');
+  files.unshift({ name: 'manifest.json', data: JSON.stringify({ app: 'gagyebu', version: 1, photos: list }, null, 1) });
+  const how = await saveFile(XLSX.zip(files, 'application/zip'), `가계부_사진_${stamp()}.zip`);
+  if (!how) return;
+  db.meta.lastPhotoBackup = Date.now();
+  persist();
+  render();
+  toast(how === 'shared' ? `사진 ${list.length}장을 백업했습니다` : `사진 ${list.length}장을 다운로드 폴더에 저장했습니다`);
+}
+
+async function importPhotos(file) {
+  let z, man;
+  try {
+    z = await XLSX.unzip(await file.arrayBuffer());
+    man = JSON.parse(await z.text('manifest.json'));
+  } catch (_) { man = null; }
+  if (!man || !Array.isArray(man.photos)) return alert('가계부 사진 백업(zip) 파일이 아닙니다.');
+  const byKey = new Map(db.tx.map(t => [dedupeKey(t), t]));
+  let added = 0, had = 0, lost = 0, full = 0;
+  try {
+    for (const p of [...man.photos].sort((a, b) => a.order - b.order)) {
+      const t = byKey.get(p.key);
+      if (!t) { lost++; continue; }
+      t.photos = t.photos || [];
+      const present = t.photos.includes(p.id);
+      if (present && await getPhoto(p.id).catch(() => null)) { had++; continue; }
+      if (!present && t.photos.length >= MAX_PHOTOS) { full++; continue; }
+      const data = await z.bytes(p.file);
+      if (!data) { lost++; continue; }
+      await putPhoto(p.id, new Blob([data], { type: 'image/jpeg' }));
+      photoUrls.delete(p.id);
+      if (!present) t.photos.push(p.id);
+      added++;
+    }
+  } catch (e) {
+    alert(e && e.name === 'QuotaExceededError' ? '저장 공간이 부족해 일부 사진만 가져왔습니다.' : '사진을 가져오다 멈췄습니다: ' + (e && e.message));
+  }
+  persist();
+  render();
+  alert(`사진 가져오기 완료\n\n추가 ${added}장 · 이미 있음 ${had}장` +
+    (full ? ` · 3장이 차서 건너뜀 ${full}장` : '') +
+    (lost ? `\n맞는 거래를 찾지 못한 사진 ${lost}장 — 엑셀 백업을 먼저 가져온 뒤 다시 해 보세요.` : ''));
+}
+
+// One transaction as a tappable row (used by 내역 and 달력). A 📷 mark sits beside the amount;
+// tapping it opens the photos, tapping anywhere else still opens the edit form.
 function txRow(t) {
+  const n = (t.photos || []).length;
+  const ph = n ? `<span class="ph" data-act="view-photos" data-id="${t.id}" role="button" aria-label="사진 ${n}장 보기">📷${n > 1 ? `<small>${n}</small>` : ''}</span>` : '';
   const rest = [t.place && t.place.name !== t.memo ? t.place.name : '', t.method, t.comment];
   const sub = (t.place ? '📍 ' : '') + rest.filter(Boolean).map(esc).join(' · ');
   return `<button class="tx" data-act="edit" data-id="${t.id}">
       <span class="cat">${catLabel(t.category, t.type)}</span>
       <span class="body"><div class="memo">${esc(t.memo) || '<span class="caption">메모 없음</span>'}</div>${sub ? `<div class="sub">${sub}</div>` : ''}</span>
-      <span class="amt-col"><span class="amt num ${t.type === '수입' ? 'inc' : 'exp'}">${t.type === '수입' ? '+' : ''}${fmt(t.amount)}</span>${starRow(t.rating)}</span></button>`;
+      <span class="amt-col"><span class="amt-line">${ph}<span class="amt num ${t.type === '수입' ? 'inc' : 'exp'}">${t.type === '수입' ? '+' : ''}${fmt(t.amount)}</span></span>${starRow(t.rating)}</span></button>`;
 }
 
 // ------------------------------------------------------------------ calendar (달력)
@@ -807,6 +1122,15 @@ async function renderSettings() {
     <div class="caption" style="margin-top:8px;line-height:1.5">
       데이터는 이 폰에만 저장됩니다. 내보내기로 OneDrive에 정기적으로 저장해 두세요.<br>
       PC의 <b>가계부.xlsx</b>도 가져올 수 있어요. 날짜·금액·유형·메모가 같은 거래는 건너뜁니다.</div>
+    <h2>사진 백업</h2>
+    <div class="caption" style="margin-bottom:10px">사진 ${photoCount()}장 · 마지막 사진 백업 ${esc(db.meta.lastPhotoBackup ? new Date(db.meta.lastPhotoBackup).toLocaleString('ko-KR') : '없음')}</div>
+    <div class="stack">
+      <button class="btn" data-act="export-photos">사진 내보내기 (zip)</button>
+      <button class="btn" data-act="import-photos">사진 가져오기</button>
+    </div>
+    <div class="caption" style="margin-top:8px;line-height:1.5">
+      사진은 엑셀 백업에 들어가지 않아요. zip 파일을 엑셀과 함께 OneDrive에 두세요.<br>
+      새 폰에서는 <b>엑셀을 먼저 가져온 뒤</b> 사진을 가져오면 각 거래에 다시 붙습니다.</div>
     <h2>지출 카테고리</h2>${listEditor('지출', categoriesFor('지출'))}
     <h2>수입 카테고리</h2>${listEditor('수입', categoriesFor('수입'))}
     <h2>결제수단 · 월 실적 목표</h2>
@@ -901,27 +1225,12 @@ async function exportExcel() {
   if (!db.tx.length) return toast('내보낼 거래가 없습니다');
   const d = new Date();
   const name = `가계부_백업_${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}.xlsx`;
-  const blob = buildWorkbook();
-  const file = new File([blob], name, { type: blob.type });
-  const done = () => { db.meta.lastBackup = Date.now(); persist(); render(); };
-  if (navigator.canShare && navigator.canShare({ files: [file] })) {
-    try {
-      await navigator.share({ files: [file], title: name });
-      done();
-      return toast('백업했습니다');
-    } catch (e) {
-      if (e.name === 'AbortError') return;   // user closed the share sheet
-    }
-  }
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = name;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
-  done();
-  toast('다운로드 폴더에 저장했습니다');
+  const how = await saveFile(buildWorkbook(), name);
+  if (!how) return;
+  db.meta.lastBackup = Date.now();
+  persist();
+  render();
+  toast(how === 'shared' ? '백업했습니다' : '다운로드 폴더에 저장했습니다');
 }
 
 function normDate(v) {
@@ -1016,6 +1325,13 @@ const ACTIONS = {
     toast('삭제했습니다', { label: '되돌리기', fn: () => { db.tx.push(t); persist(); render(); } });
   },
   edit: el => startEdit(el.dataset.id),
+  'view-photos': el => openViewer(db.tx.find(t => t.id === el.dataset.id)?.photos),
+  'photo-add': () => $('#file-photo').click(),
+  'photo-view': el => openViewer(form.photos, Number(el.dataset.i)),
+  'photo-rm': el => { if (!confirm('이 사진을 뺄까요?')) return; form.photos.splice(Number(el.dataset.i), 1); renderPhotoBox(); },
+  'close-viewer': closeViewer,
+  'export-photos': exportPhotos,
+  'import-photos': () => $('#file-photos').click(),
   'pick-place': el => pickPlace(placeSearch.results[Number(el.dataset.i)]),
   'clear-place': () => { form.place = null; renderPlaceBox(); setTimeout(() => $('#f-place')?.focus(), 0); },
   'open-map': () => form.place && openMap(form.place),
@@ -1035,6 +1351,7 @@ const ACTIONS = {
     if (prompt('확인을 위해 "삭제"라고 입력하세요') !== '삭제') return;
     db.tx = [];
     persist();
+    gcPhotos();
     render();
     toast('모두 삭제했습니다');
   },
@@ -1047,6 +1364,8 @@ document.addEventListener('click', e => {
   ACTIONS[el.dataset.act]?.(el, e);
 });
 $('#file-import').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) importExcel(f); };
+$('#file-photo').onchange = e => { const picked = [...e.target.files]; e.target.value = ''; if (picked.length) addPhotos(picked); };
+$('#file-photos').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) importPhotos(f); };
 
 // Coming back to the app on a later day: an untouched form should default to today again.
 document.addEventListener('visibilitychange', () => {
@@ -1057,6 +1376,7 @@ document.addEventListener('visibilitychange', () => {
 
 // ------------------------------------------------------------------ boot
 navigator.storage?.persist?.().catch(() => {});
+gcPhotos();
 // Updates: Chrome's own navigation-triggered update check proved unreliable (a deploy didn't
 // land after several reopens), so ask for one on every launch and every return to the app.
 // When a new worker takes over, reload once so the new version shows — unless an entry is being
@@ -1072,7 +1392,7 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   let reloading = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     if (!hadController || reloading) return;               // first install: page is already current
-    if (form.id || form.amount || form.memo.trim() || sheet.open) return;   // don't lose an entry in progress
+    if (form.id || form.amount || form.memo.trim() || form.photos.length || sheet.open || viewer.open) return;   // don't lose an entry in progress
     reloading = true;
     location.reload();
   });
