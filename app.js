@@ -167,10 +167,10 @@ function renderEntry() {
       <label class="date-btn"><span id="date-text">${dateLabel(f.date)}</span><input type="date" id="f-date" value="${f.date}"></label>
     </div>
     <div class="amount" id="amount"></div>
-    <div class="block"><div class="chips scroll" id="cat-chips">
+    <div class="block"><div class="chips vscroll" id="cat-chips">
       ${cats.map(c => `<button class="chip" data-act="cat" data-v="${esc(c)}">${esc(c)}</button>`).join('')}
     </div></div>
-    <div class="block"><div class="chips scroll" id="method-chips">
+    <div class="block"><div class="chips" id="method-chips">
       ${methods.map(m => `<button class="chip small" data-act="method" data-v="${esc(m)}">${esc(m)}</button>`).join('')}
     </div></div>
     <div class="field"><label for="f-memo">메모</label>
@@ -208,27 +208,36 @@ function renderEntry() {
   memo.onkeydown = e => { if (e.key === 'Enter') memo.blur(); };
   const cm = $('#f-comment');
   if (cm) { cm.oninput = () => { f.comment = cm.value; }; cm.onkeydown = e => { if (e.key === 'Enter') cm.blur(); }; }
-  for (const row of document.querySelectorAll('#view-entry .chips.scroll')) {
-    row.onscroll = () => fadeEdge(row);
-  }
+  const catBox = $('#cat-chips');
+  fitRows(catBox, 2);
+  catBox.onscroll = () => fadeEdge(catBox);
   renderPlaceBox();
   patchEntry();
 }
 
-// The right edge of a swipe row fades out while more chips are hidden past it.
-function fadeEdge(row) {
-  row.classList.toggle('at-end', row.scrollLeft + row.clientWidth >= row.scrollWidth - 2);
+// Cap a wrapping chip box at n rows, measured from the real chip height so fonts can't skew it.
+function fitRows(box, n) {
+  const chip = box.querySelector('.chip');
+  if (!chip) return;
+  const gap = parseFloat(getComputedStyle(box).rowGap) || 0;
+  box.style.maxHeight = (chip.offsetHeight * n + gap * (n - 1)) + 'px';
+  fadeEdge(box);
 }
 
-// Bring the selected chip into view horizontally only, so the page itself never jumps.
-function revealChip(row) {
-  const chip = row && row.querySelector('[aria-pressed="true"]');
+// The bottom edge of the box fades out while more chips are hidden below it.
+function fadeEdge(box) {
+  box.classList.toggle('at-end', box.scrollTop + box.clientHeight >= box.scrollHeight - 2);
+}
+
+// Scroll the box (not the page) so the selected chip's row is visible.
+function revealChip(box) {
+  const chip = box && box.querySelector('[aria-pressed="true"]');
   if (chip) {
-    const left = chip.offsetLeft - row.offsetLeft, right = left + chip.offsetWidth;
-    if (left < row.scrollLeft) row.scrollTo({ left: left - 8, behavior: 'smooth' });
-    else if (right > row.scrollLeft + row.clientWidth - 24) row.scrollTo({ left: right - row.clientWidth + 32, behavior: 'smooth' });
+    const top = chip.offsetTop, bottom = top + chip.offsetHeight;   // .vscroll is position:relative
+    if (top < box.scrollTop) box.scrollTo({ top, behavior: 'smooth' });
+    else if (bottom > box.scrollTop + box.clientHeight) box.scrollTo({ top: bottom - box.clientHeight, behavior: 'smooth' });
   }
-  if (row) fadeEdge(row);
+  if (box) fadeEdge(box);
 }
 
 function patchEntry() {
@@ -239,7 +248,6 @@ function patchEntry() {
   document.querySelectorAll('[data-act=cat]').forEach(b => b.setAttribute('aria-pressed', b.dataset.v === f.category));
   document.querySelectorAll('[data-act=method]').forEach(b => b.setAttribute('aria-pressed', b.dataset.v === f.method));
   revealChip($('#cat-chips'));
-  revealChip($('#method-chips'));
   $('#save-btn').disabled = !(Number(f.amount) > 0 && f.category);
   const st = $('#stars');
   if (st) { st.innerHTML = starsHtml(f.rating); $('#rating-text').textContent = f.rating ? f.rating + '점' : ''; }

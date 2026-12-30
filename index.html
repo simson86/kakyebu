@@ -70,16 +70,16 @@
   }
   .chip[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: #fff; }
   .chip.small { padding: 5px 10px; font-size: 13px; }
-  /* one-line swipe rows; bleed to the screen edge and fade while more chips are hidden */
-  .chips.scroll {
-    flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain;
-    margin-right: -16px; padding-right: 16px;
-    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent);
-            mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent);
+  /* category box: wraps, shows two rows, scrolls vertically row by row; bottom fades while more is hidden */
+  .chips.vscroll {
+    position: relative; overflow-y: auto; scrollbar-width: none;
+    overscroll-behavior-y: contain; scroll-snap-type: y mandatory;
+    -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 14px), transparent);
+            mask-image: linear-gradient(to bottom, #000 calc(100% - 14px), transparent);
   }
-  .chips.scroll::-webkit-scrollbar { display: none; }
-  .chips.scroll.at-end { -webkit-mask-image: none; mask-image: none; }
-  .chips.scroll .chip { flex: none; white-space: nowrap; }
+  .chips.vscroll::-webkit-scrollbar { display: none; }
+  .chips.vscroll.at-end { -webkit-mask-image: none; mask-image: none; }
+  .chips.vscroll .chip { scroll-snap-align: start; }
 
   /* entry */
   .date-btn { border: 0; background: var(--soft); border-radius: 10px; padding: 8px 12px; font-weight: 600; position: relative; }
