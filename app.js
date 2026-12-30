@@ -116,6 +116,7 @@ function blankForm(keep = {}) {
 form = blankForm();
 
 function show(tab) {
+  if (sheet.open) closeSheet();
   ui.tab = tab;
   document.querySelectorAll('nav.tabs button').forEach(b =>
     b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
@@ -152,10 +153,6 @@ function starsHtml(r) {
 
 function renderEntry() {
   const f = form;
-  const cats = categoriesFor(f.type);
-  if (f.category && !cats.includes(f.category)) cats.push(f.category);
-  const methods = [...S().methods];
-  if (f.method && !methods.includes(f.method)) methods.push(f.method);
   const memos = [...memoHistory(f.type).entries()].sort((a, b) => b[1].count - a[1].count).slice(0, 40);
   const showExtra = f.extra || f.rating || f.comment;
 
@@ -167,12 +164,8 @@ function renderEntry() {
       <label class="date-btn"><span id="date-text">${dateLabel(f.date)}</span><input type="date" id="f-date" value="${f.date}"></label>
     </div>
     <div class="amount" id="amount"></div>
-    <div class="block"><div class="chips vscroll" id="cat-chips">
-      ${cats.map(c => `<button class="chip" data-act="cat" data-v="${esc(c)}">${esc(c)}</button>`).join('')}
-    </div></div>
-    <div class="block"><div class="chips" id="method-chips">
-      ${methods.map(m => `<button class="chip small" data-act="method" data-v="${esc(m)}">${esc(m)}</button>`).join('')}
-    </div></div>
+    <button class="field pick" data-act="open-sheet" data-kind="cat"><label>카테고리</label><span class="pick-val" id="cat-val"></span><span class="chev">›</span></button>
+    <button class="field pick" data-act="open-sheet" data-kind="method"><label>결제수단</label><span class="pick-val" id="method-val"></span><span class="chev">›</span></button>
     <div class="field"><label for="f-memo">메모</label>
       <input type="text" id="f-memo" list="memo-list" value="${esc(f.memo)}" placeholder="어디서 · 무엇을" autocomplete="off" enterkeyhint="done">
       <datalist id="memo-list">${memos.map(([m]) => `<option value="${esc(m)}">`).join('')}</datalist>
@@ -208,46 +201,102 @@ function renderEntry() {
   memo.onkeydown = e => { if (e.key === 'Enter') memo.blur(); };
   const cm = $('#f-comment');
   if (cm) { cm.oninput = () => { f.comment = cm.value; }; cm.onkeydown = e => { if (e.key === 'Enter') cm.blur(); }; }
-  const catBox = $('#cat-chips');
-  fitRows(catBox, 2);
-  catBox.onscroll = () => fadeEdge(catBox);
   renderPlaceBox();
   patchEntry();
 }
 
-// Cap a wrapping chip box at n rows, measured from the real chip height so fonts can't skew it.
-function fitRows(box, n) {
-  const chip = box.querySelector('.chip');
-  if (!chip) return;
-  const gap = parseFloat(getComputedStyle(box).rowGap) || 0;
-  box.style.maxHeight = (chip.offsetHeight * n + gap * (n - 1)) + 'px';
-  fadeEdge(box);
-}
+// ------------------------------------------------------------------ picker sheet
+// Category / payment method are one-line fields; tapping one slides a list up from the bottom.
+// The sheet takes a history entry so the phone's back button closes it instead of leaving the app.
+const sheet = { kind: null, open: false };
 
-// The bottom edge of the box fades out while more chips are hidden below it.
-function fadeEdge(box) {
-  box.classList.toggle('at-end', box.scrollTop + box.clientHeight >= box.scrollHeight - 2);
-}
-
-// Scroll the box (not the page) so the selected chip's row is visible.
-function revealChip(box) {
-  const chip = box && box.querySelector('[aria-pressed="true"]');
-  if (chip) {
-    const top = chip.offsetTop, bottom = top + chip.offsetHeight;   // .vscroll is position:relative
-    if (top < box.scrollTop) box.scrollTo({ top, behavior: 'smooth' });
-    else if (bottom > box.scrollTop + box.clientHeight) box.scrollTo({ top: bottom - box.clientHeight, behavior: 'smooth' });
+function sheetItems(kind) {
+  const f = form;
+  if (kind === 'cat') {
+    const cats = categoriesFor(f.type);
+    if (f.category && !cats.includes(f.category)) cats.push(f.category);
+    return { title: f.type + ' 카테고리', items: cats, current: f.category };
   }
-  if (box) fadeEdge(box);
+  const methods = [...S().methods];
+  if (f.method && !methods.includes(f.method)) methods.push(f.method);
+  return { title: '결제수단', items: methods, current: f.method };
 }
+
+function openSheet(kind) {
+  const { title, items, current } = sheetItems(kind);
+  const el = $('#sheet');
+  el.querySelector('.sheet-title').textContent = title;
+  const list = el.querySelector('.sheet-list');
+  list.innerHTML = items.map(v => `<button class="sheet-item" data-act="pick-sheet" data-v="${esc(v)}" aria-pressed="${v === current}">
+      <span>${esc(v)}</span>${v === current ? '<span class="check">✓</span>' : ''}</button>`).join('');
+  sheet.kind = kind;
+  sheet.open = true;
+  el.hidden = false;
+  document.body.style.overflow = 'hidden';
+  history.pushState({ sheet: true }, '');
+  requestAnimationFrame(() => {
+    el.classList.add('open');
+    const sel = list.querySelector('[aria-pressed="true"]');
+    list.scrollTop = sel ? sel.offsetTop - list.clientHeight / 2 + sel.offsetHeight / 2 : 0;
+  });
+}
+
+function hideSheet() {
+  if (!sheet.open) return;
+  sheet.open = false;
+  const el = $('#sheet');
+  el.classList.remove('open');
+  el.querySelector('.sheet-panel').style.transform = '';
+  document.body.style.overflow = '';
+  setTimeout(() => { if (!sheet.open) el.hidden = true; }, 220);
+}
+
+// Close through history when we pushed an entry, so back-stack and UI stay in step.
+function closeSheet() {
+  if (!sheet.open) return;
+  if (history.state && history.state.sheet) history.back(); else hideSheet();
+}
+window.addEventListener('popstate', hideSheet);
+
+function pickFromSheet(v) {
+  if (sheet.kind === 'cat') { form.category = v; form.catTouched = true; }
+  else form.method = v;
+  patchEntry();
+  closeSheet();
+}
+
+// Drag the panel down to dismiss (only when the list is scrolled to its top).
+(function sheetDrag() {
+  let startY = null, dy = 0;
+  document.addEventListener('touchstart', e => {
+    const panel = e.target.closest && e.target.closest('.sheet-panel');
+    if (!panel || !sheet.open) return;
+    const list = panel.querySelector('.sheet-list');
+    if (list.contains(e.target) && list.scrollTop > 0) return;
+    startY = e.touches[0].clientY; dy = 0;
+  }, { passive: true });
+  document.addEventListener('touchmove', e => {
+    if (startY === null) return;
+    dy = Math.max(0, e.touches[0].clientY - startY);
+    $('#sheet .sheet-panel').style.transform = dy ? `translateY(${dy}px)` : '';
+  }, { passive: true });
+  document.addEventListener('touchend', () => {
+    if (startY === null) return;
+    startY = null;
+    if (dy > 90) closeSheet(); else $('#sheet .sheet-panel').style.transform = '';
+  });
+})();
 
 function patchEntry() {
   const f = form;
   const a = $('#amount');
   a.className = 'amount' + (f.amount ? '' : ' empty') + (f.type === '수입' && f.amount ? ' inc' : '');
   a.innerHTML = `${f.neg ? '−' : ''}${f.amount ? fmt(Number(f.amount)) : '0'}<small>원</small>`;
-  document.querySelectorAll('[data-act=cat]').forEach(b => b.setAttribute('aria-pressed', b.dataset.v === f.category));
-  document.querySelectorAll('[data-act=method]').forEach(b => b.setAttribute('aria-pressed', b.dataset.v === f.method));
-  revealChip($('#cat-chips'));
+  const cv = $('#cat-val'), mv = $('#method-val');
+  cv.textContent = f.category || '선택하세요';
+  cv.classList.toggle('empty', !f.category);
+  mv.textContent = f.method || '선택하세요';
+  mv.classList.toggle('empty', !f.method);
   $('#save-btn').disabled = !(Number(f.amount) > 0 && f.category);
   const st = $('#stars');
   if (st) { st.innerHTML = starsHtml(f.rating); $('#rating-text').textContent = f.rating ? f.rating + '점' : ''; }
@@ -832,8 +881,9 @@ async function importExcel(file) {
 const ACTIONS = {
   tab: el => show(el.dataset.tab),
   type: el => { if (form.type === el.dataset.v) return; form.type = el.dataset.v; form.category = null; form.catTouched = false; renderEntry(); },
-  cat: el => { form.category = el.dataset.v; form.catTouched = true; patchEntry(); },
-  method: el => { form.method = el.dataset.v; patchEntry(); },
+  'open-sheet': el => openSheet(el.dataset.kind),
+  'pick-sheet': el => pickFromSheet(el.dataset.v),
+  'close-sheet': closeSheet,
   key: el => {
     const k = el.dataset.v;
     if (k === '⌫') form.amount = form.amount.slice(0, -1);

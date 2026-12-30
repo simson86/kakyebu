@@ -1,6 +1,6 @@
 // Offline app shell. Serve from cache instantly, refresh the cache in the background,
 // so a new version shows up on the next launch.
-const CACHE = 'gagyebu-v4';
+const CACHE = 'gagyebu-v5';
 const SHELL = ['./', 'index.html', 'app.js', 'xlsx.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', e => {
