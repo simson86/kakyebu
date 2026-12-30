@@ -81,7 +81,13 @@ const shortWon = v => {
 };
 const dedupeKey = t => `${t.date}|${Math.round(t.amount)}|${t.type}|${(t.memo || '').trim()}`;
 const sortTx = (a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : (a.ts || 0) - (b.ts || 0);
-const starText = r => r ? '★'.repeat(Math.floor(r)) + (r % 1 ? '½' : '') : '';
+// Read-only 5-star row (half stars supported), same yellow as the entry form's stars.
+function starRow(r) {
+  if (!r) return '';
+  let h = `<span class="star-row" aria-label="별점 ${r}점">`;
+  for (let i = 1; i <= 5; i++) h += `<span>★<span class="fill" style="width:${r >= i ? 100 : r >= i - 0.5 ? 50 : 0}%">★</span></span>`;
+  return h + '</span>';
+}
 
 let toastTimer;
 function toast(msg, action) {
@@ -510,12 +516,12 @@ function backupNotice() {
 
 // One transaction as a tappable row (used by 내역 and 달력).
 function txRow(t) {
-  const rest = [t.place && t.place.name !== t.memo ? t.place.name : '', t.method, t.rating ? starText(t.rating) : '', t.comment];
+  const rest = [t.place && t.place.name !== t.memo ? t.place.name : '', t.method, t.comment];
   const sub = (t.place ? '📍 ' : '') + rest.filter(Boolean).map(esc).join(' · ');
   return `<button class="tx" data-act="edit" data-id="${t.id}">
       <span class="cat">${esc(t.category)}</span>
       <span class="body"><div class="memo">${esc(t.memo) || '<span class="caption">메모 없음</span>'}</div>${sub ? `<div class="sub">${sub}</div>` : ''}</span>
-      <span class="amt num ${t.type === '수입' ? 'inc' : ''}">${t.type === '수입' ? '+' : ''}${fmt(t.amount)}</span></button>`;
+      <span class="amt-col"><span class="amt num ${t.type === '수입' ? 'inc' : ''}">${t.type === '수입' ? '+' : ''}${fmt(t.amount)}</span>${starRow(t.rating)}</span></button>`;
 }
 
 // ------------------------------------------------------------------ calendar (달력)
@@ -606,7 +612,7 @@ function renderList() {
     <div class="summary">
       <div><div class="caption">지출</div><div class="v">${won(exp)}</div></div>
       <div><div class="caption">수입</div><div class="v inc">${won(inc)}</div></div>
-      <div><div class="caption">${rows.length}건 · 평균 별점</div><div class="v">${avg ? avg + '★' : '–'}</div></div>
+      <div><div class="caption">${rows.length}건 · 평균 별점</div><div class="v">${avg ? `${avg}<span class="star-y">★</span>` : '–'}</div></div>
     </div>
     <div class="filter">
       <select id="list-cat"><option value="">전체 카테고리</option>${cats.map(c => `<option ${c === ui.cat ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
