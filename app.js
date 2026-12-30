@@ -296,7 +296,7 @@ function pickFromSheet(v) {
 function patchEntry() {
   const f = form;
   const a = $('#amount');
-  a.className = 'amount' + (f.amount ? '' : ' empty') + (f.type === '수입' && f.amount ? ' inc' : '');
+  a.className = 'amount' + (f.amount ? '' : ' empty') + (f.amount ? (f.type === '수입' ? ' inc' : ' exp') : '');
   a.innerHTML = `${f.neg ? '−' : ''}${f.amount ? fmt(Number(f.amount)) : '0'}<small>원</small>`;
   const cv = $('#cat-val'), mv = $('#method-val');
   cv.textContent = f.category || '선택하세요';
@@ -521,7 +521,7 @@ function txRow(t) {
   return `<button class="tx" data-act="edit" data-id="${t.id}">
       <span class="cat">${esc(t.category)}</span>
       <span class="body"><div class="memo">${esc(t.memo) || '<span class="caption">메모 없음</span>'}</div>${sub ? `<div class="sub">${sub}</div>` : ''}</span>
-      <span class="amt-col"><span class="amt num ${t.type === '수입' ? 'inc' : ''}">${t.type === '수입' ? '+' : ''}${fmt(t.amount)}</span>${starRow(t.rating)}</span></button>`;
+      <span class="amt-col"><span class="amt num ${t.type === '수입' ? 'inc' : 'exp'}">${t.type === '수입' ? '+' : ''}${fmt(t.amount)}</span>${starRow(t.rating)}</span></button>`;
 }
 
 // ------------------------------------------------------------------ calendar (달력)
@@ -554,9 +554,10 @@ function renderCalendar() {
     const iso = `${ym}-${pad(d)}`;
     const v = exp[iso] || 0;
     // sqrt keeps one huge day from washing every other day out to white
-    const heat = v > 0 && max > 0 ? 0.07 + 0.38 * Math.sqrt(v / max) : 0;
+    // capped at .22 so the deep-red amount on top stays >= 4.5:1 contrast on the darkest cell
+    const heat = v > 0 && max > 0 ? 0.05 + 0.17 * Math.sqrt(v / max) : 0;
     cells += `<button class="cal-cell${iso === sel ? ' sel' : ''}${iso === t0 ? ' today' : ''}" data-act="cal-day" data-v="${iso}"
-        style="${heat ? `background:rgba(235,104,52,${heat.toFixed(3)})` : ''}">
+        style="${heat ? `background:rgba(211,47,47,${heat.toFixed(3)})` : ''}">
       <span class="cal-d">${d}</span>${inc[iso] ? '<i class="cal-inc"></i>' : ''}
       <span class="cal-v">${v ? calAmount(v) : ''}</span></button>`;
   }
@@ -566,7 +567,7 @@ function renderCalendar() {
     const dayRows = rows.filter(t => t.date === sel).sort((a, b) => -sortTx(a, b));
     const dExp = exp[sel] || 0, dInc = inc[sel] || 0;
     detail = `<div class="day"><span>${dateLabel(sel)}</span>
-        <span>${dExp ? '지출 ' + fmt(dExp) : ''}${dExp && dInc ? ' · ' : ''}${dInc ? '<span class="inc">수입 +' + fmt(dInc) + '</span>' : ''}</span></div>
+        <span>${dExp ? '<span class="exp">지출 ' + fmt(dExp) + '</span>' : ''}${dExp && dInc ? ' · ' : ''}${dInc ? '<span class="inc">수입 +' + fmt(dInc) + '</span>' : ''}</span></div>
       ${dayRows.map(txRow).join('') || '<div class="empty-state" style="padding:22px 0">이 날은 거래가 없어요</div>'}
       <button class="btn" style="width:100%;margin-top:12px" data-act="add-on-day" data-v="${sel}">＋ 이 날짜로 입력</button>`;
   }
@@ -574,7 +575,7 @@ function renderCalendar() {
   $('#view-calendar').innerHTML = `
     ${monthPicker('month', ymLabel(ym))}
     <div class="summary" style="grid-template-columns:repeat(2,1fr)">
-      <div><div class="caption">지출</div><div class="v">${won(totalExp)}</div></div>
+      <div><div class="caption">지출</div><div class="v exp">${won(totalExp)}</div></div>
       <div><div class="caption">수입</div><div class="v inc">${won(totalInc)}</div></div>
     </div>
     <div class="cal">
@@ -602,7 +603,7 @@ function renderList() {
       day = t.date;
       const dayRows = shown.filter(x => x.date === day);
       const dExp = sumOf(dayRows, '지출');
-      body += `<div class="day"><span>${dateLabel(day)}</span><span>${dExp ? '−' + fmt(dExp) : ''}</span></div>`;
+      body += `<div class="day"><span>${dateLabel(day)}</span><span class="exp">${dExp ? '−' + fmt(dExp) : ''}</span></div>`;
     }
     body += txRow(t);
   }
@@ -610,7 +611,7 @@ function renderList() {
     ${monthPicker('month', ymLabel(ui.month))}
     ${backupNotice()}
     <div class="summary">
-      <div><div class="caption">지출</div><div class="v">${won(exp)}</div></div>
+      <div><div class="caption">지출</div><div class="v exp">${won(exp)}</div></div>
       <div><div class="caption">수입</div><div class="v inc">${won(inc)}</div></div>
       <div><div class="caption">${rows.length}건 · 평균 별점</div><div class="v">${avg ? `${avg}<span class="star-y">★</span>` : '–'}</div></div>
     </div>
@@ -688,7 +689,7 @@ function renderStats() {
   const byCat = [...groupSum(rows, 'category', '지출')].filter(([, v]) => v !== 0).sort((a, b) => b[1] - a[1]);
   const catMax = Math.max(1, ...byCat.map(([, v]) => v));
   const catRows = byCat.map(([c, v]) => `<tr><td class="bar-cell">${esc(c)}<div class="bar" style="width:${Math.max(0, v / catMax * 100)}%"></div></td>
-      <td class="num">${won(v)}</td><td class="num caption">${exp ? (v / exp * 100).toFixed(1) + '%' : ''}</td></tr>`).join('');
+      <td class="num exp">${won(v)}</td><td class="num caption">${exp ? (v / exp * 100).toFixed(1) + '%' : ''}</td></tr>`).join('');
 
   const byMethod = groupSum(rows, 'method', '지출');
   const methods = [...new Set([...S().methods, ...byMethod.keys()])].filter(m => byMethod.get(m) || S().targets[m]);
@@ -696,7 +697,7 @@ function renderStats() {
     const v = byMethod.get(m) || 0, tg = Number(S().targets[m]) || 0;
     const pct = tg ? v / tg * 100 : 0;
     return `<tr><td>${esc(m || '(없음)')}${tg ? `<div class="track"><div class="${pct >= 100 ? 'done' : ''}" style="width:${Math.min(100, pct)}%"></div></div>` : ''}</td>
-      <td class="num">${won(v)}</td><td class="num caption">${tg ? `${pct.toFixed(0)}% / ${shortWon(tg)}` : ''}</td></tr>`;
+      <td class="num exp">${won(v)}</td><td class="num caption">${tg ? `${pct.toFixed(0)}% / ${shortWon(tg)}` : ''}</td></tr>`;
   }).join('');
 
   const months = Array.from({ length: 12 }, (_, i) => addMonths(ym, i - 11));
@@ -705,7 +706,7 @@ function renderStats() {
 
   $('#view-stats').innerHTML = `
     ${monthPicker('month', ymLabel(ym))}
-    <div class="hero"><div class="caption">이번 달 지출</div><div class="v">${won(exp)}</div>
+    <div class="hero"><div class="caption">이번 달 지출</div><div class="v exp">${won(exp)}</div>
       ${delta ? `<div class="caption" style="margin-top:4px">${delta}</div>` : ''}</div>
     <div class="kpis">
       <div><div class="caption">총수입</div><div class="v inc">${won(inc)}</div></div>
@@ -713,12 +714,12 @@ function renderStats() {
       <div><div class="caption">저축률</div><div class="v">${inc > 0 ? (bal / inc * 100).toFixed(1) + '%' : '–'}</div></div>
     </div>
     <h2>카테고리별 지출</h2>
-    ${byCat.length ? `<table><tbody>${catRows}<tr class="total"><td>합계</td><td class="num">${won(exp)}</td><td></td></tr></tbody></table>`
+    ${byCat.length ? `<table><tbody>${catRows}<tr class="total"><td>합계</td><td class="num exp">${won(exp)}</td><td></td></tr></tbody></table>`
       : '<div class="empty-state">지출 내역이 없어요</div>'}
     ${methods.length ? `<h2>결제수단별</h2><table><tbody>${methodRows}</tbody></table>` : ''}
     <h2>최근 12개월</h2>
     <div class="legend"><span><i style="background:var(--inc)"></i>수입</span><span><i style="background:var(--exp)"></i>지출</span></div>
-    ${lineChart(months.map(m => Number(m.slice(5)) + '월'), [{ color: '#2A78D6', values: mi }, { color: '#EB6834', values: me }])}`;
+    ${lineChart(months.map(m => Number(m.slice(5)) + '월'), [{ color: '#2A78D6', values: mi }, { color: '#D32F2F', values: me }])}`;
 }
 
 // ------------------------------------------------------------------ year (연간 요약)
@@ -735,12 +736,12 @@ function renderYear() {
 
   const matrix = byCat.map(([c]) => {
     const vals = months.map(m => rows.filter(t => t.type === '지출' && t.category === c && t.date.startsWith(m)).reduce((s, t) => s + t.amount, 0));
-    return `<tr><td>${esc(c)}</td>${vals.map(v => `<td>${v ? fmt(v) : ''}</td>`).join('')}<td><b>${fmt(vals.reduce((a, b) => a + b, 0))}</b></td></tr>`;
+    return `<tr><td>${esc(c)}</td>${vals.map(v => `<td class="exp">${v ? fmt(v) : ''}</td>`).join('')}<td class="exp"><b>${fmt(vals.reduce((a, b) => a + b, 0))}</b></td></tr>`;
   }).join('');
 
   $('#view-year').innerHTML = `
     <div class="picker"><button class="icon-btn" data-act="year" data-v="-1">‹</button><strong>${y}년</strong><button class="icon-btn" data-act="year" data-v="1">›</button></div>
-    <div class="hero"><div class="caption">올해 지출</div><div class="v">${won(exp)}</div>
+    <div class="hero"><div class="caption">올해 지출</div><div class="v exp">${won(exp)}</div>
       <div class="caption" style="margin-top:4px">월평균 ${won(exp / activeMonths)}</div></div>
     <div class="kpis">
       <div><div class="caption">총수입</div><div class="v inc">${won(inc)}</div></div>
@@ -748,16 +749,16 @@ function renderYear() {
       <div><div class="caption">저축률</div><div class="v">${inc > 0 ? ((inc - exp) / inc * 100).toFixed(1) + '%' : '–'}</div></div>
     </div>
     <h2>월별 지출</h2>
-    ${barChart(months.map((_, i) => String(i + 1)), me, '#EB6834')}
+    ${barChart(months.map((_, i) => String(i + 1)), me, '#D32F2F')}
     <h2>카테고리별</h2>
     ${byCat.length ? `<table><thead><tr><th>카테고리</th><th class="num">합계</th><th class="num">월평균</th></tr></thead><tbody>
       ${byCat.map(([c, v]) => `<tr><td class="bar-cell">${esc(c)}<div class="bar" style="width:${Math.max(0, v / catMax * 100)}%"></div></td>
-        <td class="num">${won(v)}</td><td class="num caption">${fmt(v / activeMonths)}</td></tr>`).join('')}
+        <td class="num exp">${won(v)}</td><td class="num caption">${fmt(v / activeMonths)}</td></tr>`).join('')}
       </tbody></table>
     <h2>카테고리 × 월</h2>
     <div class="scroll-x"><table class="matrix"><thead><tr><th>카테고리</th>${months.map((_, i) => `<th>${i + 1}월</th>`).join('')}<th>합계</th></tr></thead>
       <tbody>${matrix}
-      <tr class="total"><td>총지출</td>${me.map(v => `<td>${v ? fmt(v) : ''}</td>`).join('')}<td>${fmt(exp)}</td></tr>
+      <tr class="total"><td>총지출</td>${me.map(v => `<td class="exp">${v ? fmt(v) : ''}</td>`).join('')}<td class="exp">${fmt(exp)}</td></tr>
       <tr><td>총수입</td>${mi.map(v => `<td class="inc">${v ? fmt(v) : ''}</td>`).join('')}<td class="inc">${fmt(inc)}</td></tr>
       <tr><td>잔액</td>${months.map((_, i) => `<td>${me[i] || mi[i] ? fmt(mi[i] - me[i]) : ''}</td>`).join('')}<td>${fmt(inc - exp)}</td></tr>
       </tbody></table></div>` : '<div class="empty-state">이 해에는 지출 내역이 없어요</div>'}`;

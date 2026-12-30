@@ -10,7 +10,7 @@
 <style>
   :root {
     --ink: #22211e; --muted: #898781; --rule: #E1E0D9; --soft: #F4F3EF;
-    --inc: #2A78D6; --exp: #EB6834; --exp-light: #F7CBB8; --danger: #C4382B;
+    --inc: #2A78D6; --exp: #D32F2F; --exp-deep: #B71C1C; --exp-light: #F4CBCB; --danger: #C4382B;
     --tab-h: 58px;
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -147,7 +147,7 @@
   }
   .cal-cell:active { filter: brightness(.95); }
   .cal-d { font-size: 12px; text-align: left; padding-left: 2px; }
-  .cal-v { font-size: 10.5px; font-weight: 600; text-align: right; letter-spacing: -0.3px; white-space: nowrap; overflow: hidden; }
+  .cal-v { color: var(--exp-deep); font-size: 10.5px; font-weight: 600; text-align: right; letter-spacing: -0.3px; white-space: nowrap; overflow: hidden; }
   .cal-inc { position: absolute; top: 7px; right: 6px; width: 6px; height: 6px; border-radius: 50%; background: var(--inc); }
   .cal-cell.today .cal-d { font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
   .cal-cell.today { box-shadow: inset 0 0 0 1px var(--muted); }
