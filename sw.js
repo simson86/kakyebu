@@ -7,7 +7,7 @@
 // not to land. `cache: 'reload'` / `'no-cache'` always revalidate with the server.
 //
 // CACHE is also the version the app shows under 설정. Bump it on every deploy.
-const CACHE = 'gagyebu-v9';
+const CACHE = 'gagyebu-v10';
 const SHELL = ['./', 'index.html', 'app.js', 'xlsx.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 const NETWORK_TIMEOUT = 3000;
 

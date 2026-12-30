@@ -10,6 +10,14 @@ const PLACE_HEADERS = ['장소', '주소', '장소분류', '위도', '경도'];
 // places already used are still searchable offline.
 let KAKAO_JS_KEY = '315a98a79918d9965c040f17b03ea007';
 
+// Display-only emoji per category (never exported). Editable in 설정; unknown names get FALLBACK_ICON.
+const DEFAULT_ICONS = {
+  '식비': '🍚', '카페/간식': '☕', '술자리': '🍺', '주거/통신': '🏠', '생활용품': '🧴', '교통': '🚌',
+  '의료/건강': '💊', '문화/여가': '🎬', '구독': '📺', '의류/미용': '👕', '교육': '📚', '경조사': '💐', '기타': '📦',
+  '급여': '💰', '용돈': '💵', '부수입': '💼', '이자': '🏦', '환급': '↩️', '기타수입': '➕',
+};
+const FALLBACK_ICON = '🏷️';
+
 // Seeded from config/master.json; editable afterwards in 설정.
 const DEFAULT_SETTINGS = {
   categories: [
@@ -17,7 +25,7 @@ const DEFAULT_SETTINGS = {
     ['교통', '지출'], ['의료/건강', '지출'], ['문화/여가', '지출'], ['구독', '지출'], ['의류/미용', '지출'],
     ['교육', '지출'], ['경조사', '지출'], ['기타', '지출'],
     ['급여', '수입'], ['용돈', '수입'], ['부수입', '수입'], ['이자', '수입'], ['환급', '수입'], ['기타수입', '수입'],
-  ].map(([name, type]) => ({ name, type })),
+  ].map(([name, type]) => ({ name, type, icon: DEFAULT_ICONS[name] })),
   methods: ['현금', '체크카드-국민', '체크카드-토스', '신용카드', '계좌이체', '기타'],
   targets: { '체크카드-국민': 200000 },
   lastMethod: '체크카드-국민',
@@ -30,6 +38,8 @@ function load() {
     if (d && Array.isArray(d.tx)) {
       d.settings = Object.assign(structuredClone(DEFAULT_SETTINGS), d.settings || {});
       d.meta = d.meta || {};
+      // stores saved before icons existed: give every category its default icon
+      for (const c of d.settings.categories) if (!c.icon) c.icon = DEFAULT_ICONS[c.name] || FALLBACK_ICON;
       return d;
     }
   } catch (_) { /* fall through to a fresh store */ }
@@ -108,6 +118,12 @@ function groupSum(rows, key, type) {
   return m;
 }
 const categoriesFor = type => S().categories.filter(c => c.type === type).map(c => c.name);
+function catIcon(name, type) {
+  const cs = S().categories;
+  const c = cs.find(x => x.name === name && (!type || x.type === type)) || cs.find(x => x.name === name);
+  return (c && c.icon) || DEFAULT_ICONS[name] || FALLBACK_ICON;
+}
+const catLabel = (name, type) => `${catIcon(name, type)} ${esc(name)}`;
 
 // ------------------------------------------------------------------ ui state
 const ui = { tab: 'entry', month: ymOf(today()), year: Number(today().slice(0, 4)), cat: '', q: '' };
@@ -234,7 +250,7 @@ function openSheet(kind) {
   el.querySelector('.sheet-title').textContent = title;
   const list = el.querySelector('.sheet-list');
   list.innerHTML = items.map(v => `<button class="sheet-item" data-act="pick-sheet" data-v="${esc(v)}" aria-pressed="${v === current}">
-      <span>${esc(v)}</span>${v === current ? '<span class="check">✓</span>' : ''}</button>`).join('');
+      <span>${kind === 'cat' ? catLabel(v, form.type) : esc(v)}</span>${v === current ? '<span class="check">✓</span>' : ''}</button>`).join('');
   sheet.kind = kind;
   sheet.open = true;
   el.hidden = false;
@@ -299,7 +315,7 @@ function patchEntry() {
   a.className = 'amount' + (f.amount ? '' : ' empty') + (f.amount ? (f.type === '수입' ? ' inc' : ' exp') : '');
   a.innerHTML = `${f.neg ? '−' : ''}${f.amount ? fmt(Number(f.amount)) : '0'}<small>원</small>`;
   const cv = $('#cat-val'), mv = $('#method-val');
-  cv.textContent = f.category || '선택하세요';
+  cv.textContent = f.category ? `${catIcon(f.category, f.type)} ${f.category}` : '선택하세요';
   cv.classList.toggle('empty', !f.category);
   mv.textContent = f.method || '선택하세요';
   mv.classList.toggle('empty', !f.method);
@@ -519,7 +535,7 @@ function txRow(t) {
   const rest = [t.place && t.place.name !== t.memo ? t.place.name : '', t.method, t.comment];
   const sub = (t.place ? '📍 ' : '') + rest.filter(Boolean).map(esc).join(' · ');
   return `<button class="tx" data-act="edit" data-id="${t.id}">
-      <span class="cat">${esc(t.category)}</span>
+      <span class="cat">${catLabel(t.category, t.type)}</span>
       <span class="body"><div class="memo">${esc(t.memo) || '<span class="caption">메모 없음</span>'}</div>${sub ? `<div class="sub">${sub}</div>` : ''}</span>
       <span class="amt-col"><span class="amt num ${t.type === '수입' ? 'inc' : 'exp'}">${t.type === '수입' ? '+' : ''}${fmt(t.amount)}</span>${starRow(t.rating)}</span></button>`;
 }
@@ -688,7 +704,7 @@ function renderStats() {
 
   const byCat = [...groupSum(rows, 'category', '지출')].filter(([, v]) => v !== 0).sort((a, b) => b[1] - a[1]);
   const catMax = Math.max(1, ...byCat.map(([, v]) => v));
-  const catRows = byCat.map(([c, v]) => `<tr><td class="bar-cell">${esc(c)}<div class="bar" style="width:${Math.max(0, v / catMax * 100)}%"></div></td>
+  const catRows = byCat.map(([c, v]) => `<tr><td class="bar-cell">${catLabel(c, '지출')}<div class="bar" style="width:${Math.max(0, v / catMax * 100)}%"></div></td>
       <td class="num exp">${won(v)}</td><td class="num caption">${exp ? (v / exp * 100).toFixed(1) + '%' : ''}</td></tr>`).join('');
 
   const byMethod = groupSum(rows, 'method', '지출');
@@ -736,7 +752,7 @@ function renderYear() {
 
   const matrix = byCat.map(([c]) => {
     const vals = months.map(m => rows.filter(t => t.type === '지출' && t.category === c && t.date.startsWith(m)).reduce((s, t) => s + t.amount, 0));
-    return `<tr><td>${esc(c)}</td>${vals.map(v => `<td class="exp">${v ? fmt(v) : ''}</td>`).join('')}<td class="exp"><b>${fmt(vals.reduce((a, b) => a + b, 0))}</b></td></tr>`;
+    return `<tr><td>${catLabel(c, '지출')}</td>${vals.map(v => `<td class="exp">${v ? fmt(v) : ''}</td>`).join('')}<td class="exp"><b>${fmt(vals.reduce((a, b) => a + b, 0))}</b></td></tr>`;
   }).join('');
 
   $('#view-year').innerHTML = `
@@ -752,7 +768,7 @@ function renderYear() {
     ${barChart(months.map((_, i) => String(i + 1)), me, '#D32F2F')}
     <h2>카테고리별</h2>
     ${byCat.length ? `<table><thead><tr><th>카테고리</th><th class="num">합계</th><th class="num">월평균</th></tr></thead><tbody>
-      ${byCat.map(([c, v]) => `<tr><td class="bar-cell">${esc(c)}<div class="bar" style="width:${Math.max(0, v / catMax * 100)}%"></div></td>
+      ${byCat.map(([c, v]) => `<tr><td class="bar-cell">${catLabel(c, '지출')}<div class="bar" style="width:${Math.max(0, v / catMax * 100)}%"></div></td>
         <td class="num exp">${won(v)}</td><td class="num caption">${fmt(v / activeMonths)}</td></tr>`).join('')}
       </tbody></table>
     <h2>카테고리 × 월</h2>
@@ -766,7 +782,7 @@ function renderYear() {
 
 // ------------------------------------------------------------------ settings
 function listEditor(kind, items, extra) {
-  return items.map((name, i) => `<div class="set-item"><span class="name">${esc(name)}</span>
+  return items.map((name, i) => `<div class="set-item">${kind === 'method' ? '' : `<button class="ico-btn" data-act="set-icon" data-kind="${kind}" data-v="${esc(name)}" aria-label="${esc(name)} 이모티콘 바꾸기">${catIcon(name, kind)}</button>`}<span class="name">${esc(name)}</span>
       ${extra ? extra(name) : ''}
       <button class="icon-btn" data-act="mv" data-kind="${kind}" data-v="${esc(name)}" data-d="-1" ${i ? '' : 'disabled'}>↑</button>
       <button class="icon-btn" data-act="mv" data-kind="${kind}" data-v="${esc(name)}" data-d="1" ${i < items.length - 1 ? '' : 'disabled'}>↓</button>
@@ -827,6 +843,22 @@ function editList(kind, op, name, dir) {
   renderSettings();
 }
 
+// Ask for one emoji; keep only the first grapheme so a stray word can't blow up the layout.
+function setIcon(kind, name) {
+  const c = S().categories.find(x => x.name === name && x.type === kind);
+  if (!c) return;
+  const raw = prompt(`'${name}' 이모티콘을 입력하세요`, c.icon || '');
+  if (raw === null) return;
+  const text = raw.trim();
+  if (!text) return toast('이모티콘을 입력해 주세요');
+  const first = typeof Intl.Segmenter === 'function'
+    ? new Intl.Segmenter('ko', { granularity: 'grapheme' }).segment(text)[Symbol.iterator]().next().value.segment
+    : Array.from(text)[0];
+  c.icon = first;
+  persist();
+  renderSettings();
+}
+
 function addItem(kind) {
   const inp = $('#add-' + kind);
   const name = inp.value.trim();
@@ -837,7 +869,7 @@ function addItem(kind) {
     s.methods.push(name);
   } else {
     if (s.categories.some(c => c.name === name && c.type === kind)) return toast('이미 있습니다');
-    s.categories.push({ name, type: kind });
+    s.categories.push({ name, type: kind, icon: DEFAULT_ICONS[name] || FALLBACK_ICON });
   }
   persist();
   renderSettings();
@@ -944,7 +976,7 @@ async function importExcel(file) {
     db.tx.push(t);
     added++;
     // make imported names pickable
-    if (!S().categories.some(c => c.name === t.category && c.type === t.type)) S().categories.push({ name: t.category, type: t.type });
+    if (!S().categories.some(c => c.name === t.category && c.type === t.type)) S().categories.push({ name: t.category, type: t.type, icon: DEFAULT_ICONS[t.category] || FALLBACK_ICON });
     if (t.method && !S().methods.includes(t.method)) S().methods.push(t.method);
   }
   persist();
@@ -997,6 +1029,7 @@ const ACTIONS = {
   mv: el => editList(el.dataset.kind, 'mv', el.dataset.v, Number(el.dataset.d)),
   rm: el => editList(el.dataset.kind, 'rm', el.dataset.v),
   add: el => addItem(el.dataset.kind),
+  'set-icon': el => setIcon(el.dataset.kind, el.dataset.v),
   wipe: () => {
     if (!confirm('모든 거래를 삭제할까요? 되돌릴 수 없습니다.')) return;
     if (prompt('확인을 위해 "삭제"라고 입력하세요') !== '삭제') return;
